@@ -1,6 +1,38 @@
 const hour = 3600000;
 const minute = 60000;
 const offset = 3 * hour;
+let clockSample = null;
+const clockRefreshMs = 5 * minute;
+const clockExpiryMs = 15 * minute;
+function hasOnlineClock() {
+ return clockSample !== null && performance.now() - clockSample.receivedAt < clockExpiryMs;
+}
+function currentTime() {
+ if (!hasOnlineClock()) return Date.now();
+ return clockSample.utcAtReceipt + performance.now() - clockSample.receivedAt;
+}
+async function syncClock() {
+ const endpoint = new URL(window.location.href);
+ endpoint.hash = '';
+ endpoint.searchParams.set('_clock', Math.random().toString(36).slice(2));
+ const controller = new AbortController();
+ const timeout = setTimeout(() => controller.abort(), 4500);
+ const sentAt = performance.now();
+ try {
+  const response = await fetch(endpoint, { method: 'HEAD', cache: 'no-store', signal: controller.signal });
+  const receivedAt = performance.now();
+  const serverDate = Date.parse(response.headers.get('Date') ?? '');
+  const cached = Number(response.headers.get('Age') ?? '0') > 0;
+  if (response.ok && Number.isFinite(serverDate) && !cached) {
+   clockSample = { receivedAt, utcAtReceipt: serverDate + (receivedAt - sentAt) / 2 };
+  }
+ } catch {
+  // Keep the last valid sample until it expires.
+ } finally {
+  clearTimeout(timeout);
+  tick();
+ }
+}
 const weekdays = ['Domingo','Segunda','Terça','Quarta','Quinta','Sexta','Sábado'];
 const dateFormat = new Intl.DateTimeFormat('pt-BR',{timeZone:'America/Sao_Paulo',weekday:'long',day:'numeric',month:'long'});
 const allDays=[0,1,2,3,4,5,6];
@@ -63,7 +95,7 @@ document.getElementById('schedule').addEventListener('click',click=>{
  const name=decodeURIComponent(button.dataset.calendar);
  const event=entries(dayStart(at)).find(e=>e.at===at&&e.name===name);
  if(!event)return;
- const file=new Blob([calendarFile(event,Date.now())],{type:'text/calendar;charset=utf-8'});
+ const file=new Blob([calendarFile(event,currentTime())],{type:'text/calendar;charset=utf-8'});
  const url=URL.createObjectURL(file);
  const link=document.createElement('a');
  link.href=url;
@@ -82,9 +114,9 @@ function timer(id, rows,now){
  dom(id+'-timer').textContent=seconds===0?'Agora':pad(Math.floor(seconds/3600))+':'+pad(Math.floor(seconds/60)%60)+':'+pad(seconds%60);
 }
 function tick(){
- const now=Date.now(),start=dayStart(now);
+ const now=currentTime(),start=dayStart(now);
  const b=new Date(now-offset);
- dom('clock').textContent=dateFormat.format(now)+' · '+pad(b.getUTCHours())+':'+pad(b.getUTCMinutes())+' em Brasília';
+ dom('clock').textContent=dateFormat.format(now)+' · '+pad(b.getUTCHours())+':'+pad(b.getUTCMinutes())+' em Brasília · '+(hasOnlineClock()?'hora online':'hora do aparelho');
  const upcoming=[...entries(start),...entries(start+24*hour)];
  timer('event',upcoming,now);
  const currentHour=now-now%hour;
@@ -125,3 +157,5 @@ for(const attribute of ['filter','period']) document.querySelectorAll('[data-'+a
 });
 tick();
 setInterval(tick,1000);
+syncClock();
+setInterval(syncClock,clockRefreshMs);
